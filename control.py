@@ -1,5 +1,4 @@
 from params import Params, SPIN
-from quadrotor import plant_rhs
 import numpy as np
 
 def autopilot(q: np.ndarray, ref: np.ndarray, p: Params, heading_compensation: bool=False) -> np.ndarray:
@@ -34,8 +33,3 @@ def autopilot(q: np.ndarray, ref: np.ndarray, p: Params, heading_compensation: b
     mix = np.array([dx, -dx, dz, -dz]) + s * dpsi                  # (14)
     return np.maximum(base + mix, 0.0)   # отсечка < 0 добавлена, в статье её нет
 
-def closed_loop_rhs(t, s: np.ndarray, ref_fun, p: Params, heading_compensation: bool=False) -> np.ndarray:
-    """Замкнутая система. ref_fun(t) -> (x_zad, y_zad, z_zad, psi_zad)."""
-    
-    u = autopilot(s[:12], ref_fun(t), p, heading_compensation)
-    return plant_rhs(t, s, u, p)

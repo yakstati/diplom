@@ -1,7 +1,7 @@
 from params import Params
 import numpy as np
 from dynamics import body_rhs, rotor_forces
-from control import closed_loop_rhs
+from control import autopilot
 from scipy.integrate import solve_ivp
 
 def plant_rhs(t: float, s: np.ndarray, Omega_zad: np.ndarray, p: Params) -> np.ndarray:
@@ -25,9 +25,11 @@ def plant_rhs(t: float, s: np.ndarray, Omega_zad: np.ndarray, p: Params) -> np.n
 
     # Результирующие моменты, приложенные к роторам
     M_shaft = M_em - M_aero
+    # Момент реакции двигателя на корпусе
+    M_reaction = M_em
 
     # Динамика корпуса
-    dq = body_rhs(q, *rotor_forces(Om, M_aero, p), p)
+    dq = body_rhs(q, *rotor_forces(Om, M_reaction, p), p)
 
     # Динамика вращения роторов
     dOm = M_shaft / p.Jn
@@ -59,3 +61,9 @@ def simulate(p: Params, ref_fun, s0: np.ndarray, t_end: float, dt: float=0.01, *
     return solve_ivp(closed_loop_rhs, (0, t_end), s0, t_eval=t, method="RK45",
                      args=(ref_fun, p, kw.get("heading_compensation", False)),
                      rtol=1e-6, atol=1e-8)
+
+def closed_loop_rhs(t, s: np.ndarray, ref_fun, p: Params, heading_compensation: bool=False) -> np.ndarray:
+    """Замкнутая система. ref_fun(t) -> (x_zad, y_zad, z_zad, psi_zad)."""
+    
+    u = autopilot(s[:12], ref_fun(t), p, heading_compensation)
+    return plant_rhs(t, s, u, p)
