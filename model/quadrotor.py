@@ -1,7 +1,7 @@
-from params import Params
+from .params import Params
 import numpy as np
-from dynamics import body_rhs, rotor_forces
-from control import autopilot
+from .dynamics import body_rhs, rotor_forces
+from .control import autopilot
 from scipy.integrate import solve_ivp
 
 def plant_rhs(t: float, s: np.ndarray, Omega_zad: np.ndarray, p: Params) -> np.ndarray:

@@ -1,4 +1,4 @@
-from params import Params, SPIN
+from .params import Params, SPIN
 import numpy as np
 
 def autopilot(q: np.ndarray, ref: np.ndarray, p: Params, heading_compensation: bool=False) -> np.ndarray:

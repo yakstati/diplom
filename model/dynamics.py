@@ -1,4 +1,4 @@
-from params import Params, SPIN
+from .params import Params, SPIN
 import numpy as np
 
 # Знак реактивного момента ротора вокруг Y1: +1 = винт по часовой стрелке
