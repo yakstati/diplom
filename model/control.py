@@ -23,8 +23,9 @@ def autopilot(q: np.ndarray, ref: np.ndarray, p: Params, heading_compensation: b
         ux = -(np.cos(psi) * ax_cmd - np.sin(psi) * az_cmd)
         uz = np.sin(psi) * ax_cmd + np.cos(psi) * az_cmd
 
-    th_zad = np.clip(ux, -p.theta_max, p.theta_max)
-    ga_zad = np.clip(uz, -p.gamma_max, p.gamma_max)
+        th_zad = (ux if p.theta_max is None else np.clip(ux, -p.theta_max, p.theta_max))
+
+        ga_zad = (uz if p.gamma_max is None else np.clip(uz, -p.gamma_max, p.gamma_max))
     dx = p.Kxth * (p.Kth * (th_zad - th) - p.Kwz * wz)             # (16)
     dz = p.Kzga * (p.Kga * (ga_zad - ga) - p.Kwx * wx)             # (17)
     e_psi = (psiz - psi + np.pi) % (2 * np.pi) - np.pi
