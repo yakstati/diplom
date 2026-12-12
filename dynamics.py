@@ -1,0 +1,47 @@
+from params import Params, SPIN
+import numpy as np
+
+# Знак реактивного момента ротора вокруг Y1: +1 = винт по часовой стрелке
+def rotor_forces(Omega: np.ndarray, M: np.ndarray, p: Params) -> tuple[float, float, float, float]:
+    """Управляющие силы и моменты в связанной СК.
+
+    Omega - скорости роторов [4], M - движущие моменты двигателей [4].
+    Возвращает FT, Mx1, My1, Mz1.
+    """
+
+    F = p.KF * np.asarray(Omega) ** 2
+    FT = F.sum()
+    Mx = p.r * (F[2] - F[3])
+    My = float(SPIN[p.layout] @ M)
+    Mz = p.r * (F[1] - F[0])
+    return FT, Mx, My, Mz
+
+def body_rhs(q: np.ndarray, FT: float, Mx: float, My: float, Mz: float, p: Params) -> np.ndarray:
+    """6 степеней свободы. q = [x, y, z, vx, vy, vz, psi, theta, gamma, wx, wy, wz]."""
+
+    x, y, z, vx, vy, vz, psi, th, ga, wx, wy, wz = q
+    sps, cps = np.sin(psi), np.cos(psi)
+    sth, cth = np.sin(th), np.cos(th)
+    sga, cga = np.sin(ga), np.cos(ga)
+
+    ax = FT / p.m * (sps * sga - cps * sth * cga)
+    ay = FT / p.m * (cth * cga) - p.g
+    az = FT / p.m * (cps * sga + sps * sth * cga)
+
+    dpsi = (wy * cga - wz * sga) / cth          # особенность при theta = +-90 град
+    dth = wy * sga + wz * cga
+    dga = wx - np.tan(th) * (wy * cga - wz * sga)
+
+    dwx = (Mx - (p.Jz - p.Jy) * wy * wz) / p.Jx
+    dwy = (My - (p.Jx - p.Jz) * wx * wz) / p.Jy
+    dwz = (Mz - (p.Jy - p.Jx) * wx * wy) / p.Jz
+    return np.array([vx, vy, vz, ax, ay, az, dpsi, dth, dga, dwx, dwy, dwz])
+
+def plant_rhs_ideal(t: float, q: np.ndarray, Omega: np.ndarray, p: Params) -> np.ndarray:
+    """Упрощение без динамики приводов. Управление: Omega [4] напрямую.
+
+    Момент двигателя берётся установившимся: M = kvz * Omega.
+    """
+    
+    M = p.kvz * np.ones(4) * Omega
+    return body_rhs(q, *rotor_forces(Omega, M, p), p)
