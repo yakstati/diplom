@@ -27,7 +27,9 @@ def autopilot(q: np.ndarray, ref: np.ndarray, p: Params, heading_compensation: b
     ga_zad = np.clip(uz, -p.gamma_max, p.gamma_max)
     dx = p.Kxth * (p.Kth * (th_zad - th) - p.Kwz * wz)             # (16)
     dz = p.Kzga * (p.Kga * (ga_zad - ga) - p.Kwx * wx)             # (17)
-    dpsi = p.Kpsid * (p.Kpsi * (psiz - psi) - p.Kwy * wy)          # (18)
+    e_psi = (psiz - psi + np.pi) % (2 * np.pi) - np.pi
+
+    dpsi = p.Kpsid * (p.Kpsi * e_psi - p.Kwy * wy)          # (18)
 
     s = SPIN[p.layout]
     mix = np.array([dx, -dx, dz, -dz]) + s * dpsi                  # (14)
