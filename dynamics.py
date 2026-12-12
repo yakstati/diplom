@@ -5,16 +5,18 @@ import numpy as np
 
 def rotor_forces(Omega: np.ndarray, M_aero: np.ndarray, p: Params) -> tuple[float, float, float, float]:
     """
-    Силы и моменты от винтов в связанной системе координат.
-
-    Omega   - угловые скорости роторов [4];
-    M_aero  - аэродинамические моменты сопротивления [4].
+    Силы и моменты от винтов в связанной системе координат. \n
+    Omega   - Вектор угловых скоростей четырёх роторов [рад/c] \n
+    M_aero  - Вектор аэродинамических моментов сопротивления вращению винтов [Н*м] 
 
     Возвращает:
-    FT, Mx1, My1, Mz1
+    FT - Суммарная тяга квадрокоптера [H] \n
+    Mx1 - Момент сил относительно связанной оси X [Н*м] \n
+    My1 - Суммарный реактивный момент относительно связанной оси Y [Н*м] \n
+    Mz1 - Момент сил относительно связанной оси Z [Н*м]
     """
-
-    F = p.KF * np.asarray(Omega) ** 2
+ 
+    F = p.KF * np.asarray(Omega) ** 2   # Вектор тяговых сил четырёх винтов [Н]
 
     FT = F.sum()
 
@@ -25,10 +27,22 @@ def rotor_forces(Omega: np.ndarray, M_aero: np.ndarray, p: Params) -> tuple[floa
     return FT, Mx, My, Mz
 
 def body_rhs(q: np.ndarray, FT: float, Mx: float, My: float, Mz: float, p: Params) -> np.ndarray:
-    """6 степеней свободы. q = [x, y, z, vx, vy, vz, psi, theta, gamma, wx, wy, wz]."""
+    """
+    6 степеней свободы. q = [x, y, z, vx, vy, vz, psi, theta, gamma, wx, wy, wz].\n
+    x, y, z - Координаты центра масс в стартовой системе координат [м]\n
+    vx, vy, vz - Проекции линейной скорости центра масс [м/с]\n
+    psi, theta, gamma - Углы рысканья, тангажа и крена соответственно [рад]\n
+    wx, wy, wz - Проекции угловой скорости на связные оси [рад/c]
+
+    Возвращает\n
+    vx, vy, vz - Проекции линейной скорости центра масс [м/с]\n
+    ax, ay, az - Проекции ускорений центра масс [м/c^2]\n
+    dpsi, dth, dga - производные углов рысканья, тангажа и крена [рад/с]\n
+    dwx, dwy, dwz - Угловые ускорения [рад/с^2]
+    """
 
     x, y, z, vx, vy, vz, psi, th, ga, wx, wy, wz = q
-    sps, cps = np.sin(psi), np.cos(psi)
+    sps, cps = np.sin(psi), np.cos(psi) 
     sth, cth = np.sin(th), np.cos(th)
     sga, cga = np.sin(ga), np.cos(ga)
 
@@ -43,6 +57,7 @@ def body_rhs(q: np.ndarray, FT: float, Mx: float, My: float, Mz: float, p: Param
     dwx = (Mx - (p.Jz - p.Jy) * wy * wz) / p.Jx
     dwy = (My - (p.Jx - p.Jz) * wx * wz) / p.Jy
     dwz = (Mz - (p.Jy - p.Jx) * wx * wy) / p.Jz
+
     return np.array([vx, vy, vz, ax, ay, az, dpsi, dth, dga, dwx, dwy, dwz])
 
 def plant_rhs_ideal(t, q: np.ndarray, Omega: np.ndarray, p: Params) -> np.ndarray:
