@@ -2,18 +2,26 @@ from params import Params, SPIN
 import numpy as np
 
 # Знак реактивного момента ротора вокруг Y1: +1 = винт по часовой стрелке
-def rotor_forces(Omega: np.ndarray, M: np.ndarray, p: Params) -> tuple[float, float, float, float]:
-    """Управляющие силы и моменты в связанной СК.
 
-    Omega - скорости роторов [4], M - движущие моменты двигателей [4].
-    Возвращает FT, Mx1, My1, Mz1.
+def rotor_forces(Omega: np.ndarray, M_aero: np.ndarray, p: Params) -> tuple[float, float, float, float]:
+    """
+    Силы и моменты от винтов в связанной системе координат.
+
+    Omega   - угловые скорости роторов [4];
+    M_aero  - аэродинамические моменты сопротивления [4].
+
+    Возвращает:
+    FT, Mx1, My1, Mz1
     """
 
     F = p.KF * np.asarray(Omega) ** 2
+
     FT = F.sum()
+
     Mx = p.r * (F[2] - F[3])
-    My = float(SPIN[p.layout] @ M)
+    My = float(SPIN[p.layout] @ M_aero)
     Mz = p.r * (F[1] - F[0])
+
     return FT, Mx, My, Mz
 
 def body_rhs(q: np.ndarray, FT: float, Mx: float, My: float, Mz: float, p: Params) -> np.ndarray:
@@ -37,11 +45,10 @@ def body_rhs(q: np.ndarray, FT: float, Mx: float, My: float, Mz: float, p: Param
     dwz = (Mz - (p.Jy - p.Jx) * wx * wy) / p.Jz
     return np.array([vx, vy, vz, ax, ay, az, dpsi, dth, dga, dwx, dwy, dwz])
 
-def plant_rhs_ideal(t: float, q: np.ndarray, Omega: np.ndarray, p: Params) -> np.ndarray:
+def plant_rhs_ideal(t, q: np.ndarray, Omega: np.ndarray, p: Params) -> np.ndarray:
     """Упрощение без динамики приводов. Управление: Omega [4] напрямую.
-
     Момент двигателя берётся установившимся: M = kvz * Omega.
     """
-    
-    M = p.kvz * np.ones(4) * Omega
-    return body_rhs(q, *rotor_forces(Omega, M, p), p)
+
+    M_aero = p.kvz * np.asarray(Omega)
+    return body_rhs(q, *rotor_forces(Omega, M_aero, p), p)

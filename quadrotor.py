@@ -5,18 +5,42 @@ from control import closed_loop_rhs
 from scipy.integrate import solve_ivp
 
 def plant_rhs(t: float, s: np.ndarray, Omega_zad: np.ndarray, p: Params) -> np.ndarray:
-    """Объект с приводами. Управление: Omega_zad [4], рад/с.
+    """
+    Объект управления с динамикой электродвигателей и винтов.
 
-    s (24 элемента) = q[12], Omega[4], M[4], U[4].
+    s:
+        q[12]       - состояние корпуса;
+        Omega[4]    - угловые скорости винтов;
+        M_em[4]     - электромагнитные моменты двигателей;
+        U[4]        - управляющие напряжения.
     """
 
-    q, Om, M, U = s[:12], s[12:16], s[16:20], s[20:24]
-    dq = body_rhs(q, *rotor_forces(Om, M, p), p)
-    dOm = (M - p.kvz * Om) / p.Jn
+    q = s[:12]
+    Om = s[12:16]
+    M_em = s[16:20]
+    U = s[20:24]
+
+    # Аэродинамические моменты сопротивления винтов
+    M_aero = p.kvz * Om
+
+    # Результирующие моменты, приложенные к роторам
+    M_shaft = M_em - M_aero
+
+    # Динамика корпуса
+    dq = body_rhs(q, *rotor_forces(Om, M_aero, p), p)
+
+    # Динамика вращения роторов
+    dOm = M_shaft / p.Jn
+
+    # Электромагнитная динамика ДПТ
     Ta = p.La / p.Ra
-    dM = (p.cm / p.Ra * (U - p.ce * Om) - M) / Ta
+    dM_em = (p.cm / p.Ra * (U - p.ce * Om) - M_em) / Ta
+
+    # Динамика системы стабилизации скорости
     dU = (p.kk * (p.ku * (Omega_zad - p.kd * Om) - p.ktg * Om) - U) / p.Tk
-    return np.concatenate([dq, dOm, dM, dU])
+
+    return np.concatenate([dq, dOm, dM_em, dU])
+
 
 def hover_state(p: Params, y0: float=0.0) -> np.ndarray:
     """Начальное состояние: установившееся горизонтальное зависание на высоте y0."""
