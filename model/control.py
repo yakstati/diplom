@@ -1,38 +1,67 @@
-from .params import Params, SPIN
+"""Замкнутый контур управления квадрокоптером."""
+
 import numpy as np
 
-def autopilot(q: np.ndarray, ref: np.ndarray, p: Params, heading_compensation: bool=False) -> np.ndarray:
-    """Уравнения (14)-(18). ref = (x_zad, y_zad, z_zad, psi_zad). Датчики идеальные.
+from .params import Params, SPIN
 
-    heading_compensation=True - дополнение, которого НЕТ в статье: пересчёт
-    горизонтальных сигналов по курсу psi (без него контур работает только при psi ~ 0).
+
+def autopilot(
+    q: np.ndarray,
+    ref: np.ndarray,
+    p: Params,
+    heading_compensation: bool = False,
+) -> np.ndarray:
+    """Вычисляет задания скоростей роторов по уравнениям автопилота.
+
+    Parameters
+    ----------
+    q:
+        Состояние корпуса [x, y, z, vx, vy, vz, psi, theta, gamma, wx, wy, wz].
+    ref:
+        Желаемые координаты и курс (x_ref, y_ref, z_ref, psi_ref).
+    p:
+        Параметры модели и регуляторов.
+    heading_compensation:
+        Поворачивать горизонтальные команды в соответствии с текущим курсом.
+
+    Returns
+    -------
+    np.ndarray
+        Заданные угловые скорости четырёх роторов [рад/с].
     """
+    x, y, z, vx, vy, vz, psi, theta, gamma, wx, wy, wz = q
+    x_ref, y_ref, z_ref, psi_ref = ref
 
-    x, y, z, vx, vy, vz, psi, th, ga, wx, wy, wz = q
-    xz, yz, zz, psiz = ref
+    kf = p.KF * np.ones(4)
+    omega_hover = p.Kmg * np.sqrt(p.m * p.g) / (2.0 * np.sqrt(kf))
+    base = omega_hover + p.Ky * (y_ref - y) - p.Kyd * vy
 
-    KF = p.KF * np.ones(4)
-    Om_g = p.Kmg * np.sqrt(p.m * p.g) / (2 * np.sqrt(KF))          # свой для каждого ротора
-    base = Om_g + p.Ky * (yz - y) - p.Kyd * vy                     # (15)
+    # Каналы положения по горизонтальным координатам.
+    ux = p.Kx * (x_ref - x) - p.Kxd * vx
+    uz = p.Kz * (z_ref - z) - p.Kzd * vz
 
-    ux = p.Kx * (xz - x) - p.Kxd * vx
-    uz = p.Kz * (zz - z) - p.Kzd * vz
     if heading_compensation:
-        # знак Kx в статье отрицательный (theta < 0 даёт движение в +X)
+        # В статье отрицательный знак канала X связан с принятой ориентацией осей:
+        # отрицательный theta формирует ускорение в положительном направлении X.
         ax_cmd, az_cmd = -ux, uz
         ux = -(np.cos(psi) * ax_cmd - np.sin(psi) * az_cmd)
         uz = np.sin(psi) * ax_cmd + np.cos(psi) * az_cmd
 
-        th_zad = (ux if p.theta_max is None else np.clip(ux, -p.theta_max, p.theta_max))
+    # Заданные углы вычисляются в обоих режимах. Ранее они определялись только
+    # внутри heading_compensation, из-за чего стандартный режим завершался ошибкой.
+    theta_cmd = ux
+    gamma_cmd = uz
+    if p.theta_max is not None:
+        theta_cmd = np.clip(theta_cmd, -p.theta_max, p.theta_max)
+    if p.gamma_max is not None:
+        gamma_cmd = np.clip(gamma_cmd, -p.gamma_max, p.gamma_max)
 
-        ga_zad = (uz if p.gamma_max is None else np.clip(uz, -p.gamma_max, p.gamma_max))
-    dx = p.Kxth * (p.Kth * (th_zad - th) - p.Kwz * wz)             # (16)
-    dz = p.Kzga * (p.Kga * (ga_zad - ga) - p.Kwx * wx)             # (17)
-    e_psi = (psiz - psi + np.pi) % (2 * np.pi) - np.pi
+    dx = p.Kxth * (p.Kth * (theta_cmd - theta) - p.Kwz * wz)
+    dz = p.Kzga * (p.Kga * (gamma_cmd - gamma) - p.Kwx * wx)
 
-    dpsi = p.Kpsid * (p.Kpsi * e_psi - p.Kwy * wy)          # (18)
+    e_psi = (psi_ref - psi + np.pi) % (2.0 * np.pi) - np.pi
+    dpsi = p.Kpsid * (p.Kpsi * e_psi - p.Kwy * wy)
 
-    s = SPIN[p.layout]
-    mix = np.array([dx, -dx, dz, -dz]) + s * dpsi                  # (14)
-    return np.maximum(base + mix, 0.0)   # отсечка < 0 добавлена, в статье её нет
-
+    spin = SPIN[p.layout]
+    mixing = np.array([dx, -dx, dz, -dz], dtype=float) + spin * dpsi
+    return np.maximum(base + mixing, 0.0)
