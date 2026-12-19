@@ -2,8 +2,9 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-SPIN = {"corrected": np.array([1.0, 1.0, -1.0, -1.0]),
-        "article":   np.array([1.0, -1.0, 1.0, -1.0])}
+# Схема corrected: знаки реактивных моментов роторов 1–4 вокруг оси Y1.
+SPIN = np.array([1.0, 1.0, -1.0, -1.0])
+SPIN.setflags(write=False)
 
 @dataclass(kw_only=True)
 class Params:
@@ -54,7 +55,6 @@ class Params:
     gamma_max: float | None = None     # максимально допустимый модуль угла крена в регуляторе
 
     g: float = 9.81              # ускорение свободного падения [м/c^2]         
-    layout: str = "article"      # выбранная схема направлений вращения роторов
 
     @property
     def KF(self) -> np.ndarray:

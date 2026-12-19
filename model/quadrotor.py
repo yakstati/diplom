@@ -24,7 +24,7 @@ from scipy.integrate import solve_ivp
 
 from .control import autopilot
 from .dynamics import body_rhs, rotor_forces
-from .params import Params, SPIN
+from .params import Params
 
 FloatArray = NDArray[np.float64]
 
@@ -177,10 +177,6 @@ def hover_equilibrium(p: Params, x0: float = 0.0, y0: float = 0.0, z0: float = 0
         raise ValueError("Параметры двигателя, ротора и привода должны быть положительными")
     if p.ku == 0.0 or p.kk == 0.0:
         raise ValueError("ku и kk не должны быть равны нулю")
-    if p.layout not in SPIN:
-        raise ValueError(f"Неизвестная схема вращения роторов: {p.layout}")
-    if not np.isclose(np.sum(SPIN[p.layout]), 0.0):
-        raise ValueError("Направления вращения роторов не сбалансированы")
 
     kf = np.asarray(p.KF, dtype=float)
     if kf.ndim == 0:
@@ -288,9 +284,6 @@ class QuadrotorModel:
 
     def _validate_parameters(self) -> None:
         p = self.params
-        if p.layout not in SPIN:
-            raise ValueError(f"Неизвестная схема вращения роторов: {p.layout}")
-
         positive = ("m", "Jx", "Jy", "Jz", "r", "rho", "Jn", "Ra", "La", "cm", "ce", "Tk", "g")
         for name in positive:
             value = float(getattr(p, name))

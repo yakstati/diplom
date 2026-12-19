@@ -62,6 +62,5 @@ def autopilot(
     e_psi = (psi_ref - psi + np.pi) % (2.0 * np.pi) - np.pi
     dpsi = p.Kpsid * (p.Kpsi * e_psi - p.Kwy * wy)
 
-    spin = SPIN[p.layout]
-    mixing = np.array([dx, -dx, dz, -dz], dtype=float) + spin * dpsi
+    mixing = np.array([dx, -dx, dz, -dz], dtype=float) + SPIN * dpsi
     return np.maximum(base + mixing, 0.0)

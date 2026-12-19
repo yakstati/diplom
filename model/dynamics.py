@@ -21,7 +21,7 @@ def rotor_forces(Omega: np.ndarray, M_aero: np.ndarray, p: Params) -> tuple[floa
     FT = F.sum()
 
     Mx = p.r * (F[2] - F[3])
-    My = float(SPIN[p.layout] @ M_aero)
+    My = float(SPIN @ M_aero)
     Mz = p.r * (F[1] - F[0])
 
     return FT, Mx, My, Mz
