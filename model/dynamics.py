@@ -3,6 +3,21 @@ import numpy as np
 
 # Знак реактивного момента ротора вокруг Y1: +1 = винт по часовой стрелке
 
+def vertical_thrust(s: np.ndarray, p: Params):
+    """Вертикальная составляющая тяги [Н] для состояния (24,) или (24, N)."""
+    kf = np.broadcast_to(p.KF, (4,))
+    return (kf @ s[12:16]**2) * np.cos(s[7]) * np.cos(s[8])
+
+
+def ground_reaction(s: np.ndarray, p: Params):
+    """Нормальная реакция [Н] без мгновенного импульса в момент удара."""
+    thrust = vertical_thrust(s, p)
+    if p.ground_y is None:
+        return np.zeros_like(thrust)
+    supported = (s[1] <= p.ground_y) & (s[4] == 0)
+    return np.where(supported, np.maximum(p.m * p.g - thrust, 0.0), 0.0)
+
+
 def rotor_forces(Omega: np.ndarray, M_aero: np.ndarray, p: Params) -> tuple[float, float, float, float]:
     """
     Силы и моменты от винтов в связанной системе координат. \n
@@ -50,6 +65,11 @@ def body_rhs(q: np.ndarray, FT: float, Mx: float, My: float, Mz: float, p: Param
     ay = FT / p.m * (cth * cga) - p.g
     az = FT / p.m * (cps * sga + sps * sth * cga)
 
+    # Неподвижная опора удерживает корпус, пока вертикальная тяга меньше веса.
+    # Переход через поверхность и удар обрабатывает интегратор полной модели.
+    if p.ground_y is not None and y <= p.ground_y and vy == 0 and ay <= 0:
+        return np.zeros(12)
+
     dpsi = (wy * cga - wz * sga) / cth          # особенность при theta = +-90 град
     dth = wy * sga + wz * cga
     dga = wx - np.tan(th) * (wy * cga - wz * sga)
@@ -65,5 +85,8 @@ def plant_rhs_ideal(t, q: np.ndarray, Omega: np.ndarray, p: Params) -> np.ndarra
     Момент двигателя берётся установившимся: M = kvz * Omega.
     """
 
+    if p.limits is not None:
+        # В идеальной модели вход совпадает с фактической скоростью винта.
+        Omega = np.clip(Omega, 0.0, min(p.limits.command_max, p.limits.rotor_speed_max))
     M_aero = p.kvz * np.asarray(Omega)
     return body_rhs(q, *rotor_forces(Omega, M_aero, p), p)

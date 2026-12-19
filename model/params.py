@@ -6,6 +6,34 @@ from numpy.typing import NDArray
 SPIN = np.array([1.0, 1.0, -1.0, -1.0])
 SPIN.setflags(write=False)
 
+
+@dataclass(frozen=True, kw_only=True)
+class Limits:
+    """Допустимые режимы полёта и приводов. Углы указаны в радианах."""
+
+    command_max: float           # максимальное задание скорости ротора [рад/с]
+    rotor_speed_max: float       # фактическая скорость ротора [рад/с]
+    voltage_max: float           # напряжение обмотки [В]
+    current_max: float           # модуль тока одного двигателя [А]
+    altitude_min: float          # минимальная координата Y [м]
+    altitude_max: float          # максимальная координата Y [м]
+    horizontal_speed_max: float  # длина вектора (vx, vz) [м/с]
+    vertical_speed_max: float    # модуль vy [м/с]
+    tilt_max: float              # модуль каждого из углов тангажа и крена [рад]
+    body_rate_max: float         # модуль угловой скорости корпуса [рад/с]
+
+    def __post_init__(self):
+        for name, value in vars(self).items():
+            if not np.isfinite(value):
+                raise ValueError(f"{name} должен быть конечным")
+            if name not in ("altitude_min", "altitude_max") and value <= 0:
+                raise ValueError(f"{name} должен быть положительным")
+        if self.altitude_min >= self.altitude_max:
+            raise ValueError("altitude_min должен быть меньше altitude_max")
+        if self.tilt_max >= np.pi / 2:
+            raise ValueError("tilt_max должен быть меньше π/2")
+
+
 @dataclass(kw_only=True)
 class Params:
     # корпус
@@ -54,7 +82,10 @@ class Params:
     theta_max: float | None = None     # максимально допустимый модуль угла тангажа в регуляторе
     gamma_max: float | None = None     # максимально допустимый модуль угла крена в регуляторе
 
-    g: float = 9.81              # ускорение свободного падения [м/c^2]         
+    g: float = 9.81              # ускорение свободного падения [м/c^2]
+    limits: Limits | None = None  # ограничения приводов и области полёта
+    ground_y: float | None = None  # Y центра масс на опоре [м], None отключает контакт
+    landing_speed: float = 0.2     # заданная скорость финального снижения [м/с]
 
     @property
     def KF(self) -> np.ndarray:

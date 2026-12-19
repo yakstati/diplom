@@ -6,7 +6,7 @@
 
 import numpy as np
 
-from .params import Params
+from .params import Limits, Params
 from .quadrotor import hover_equilibrium
 
 
@@ -20,6 +20,8 @@ def make_params() -> Params:
         Jy=0.032,
         Jz=0.018,
         g=9.81,          # м/с²
+        ground_y=0.0,    # высота центра масс при стоянке, м
+        landing_speed=0.2,  # скорость снижения на последнем участке, м/с
         rho=1.225,       # плотность воздуха, кг/м³
         # Винты и двигатели. По одному значению на все четыре привода.
         D=np.full(4, 0.254),       # диаметр, м
@@ -46,9 +48,23 @@ def make_params() -> Params:
         Kpsi=1.5, Kpsid=170.0, Kwy=1.0,
         theta_max=np.deg2rad(20.0),
         gamma_max=np.deg2rad(20.0),
+        # Ограничения приводов и допустимая область состояний.
+        limits=Limits(
+            command_max=1000.0,             # задание скорости, рад/с
+            rotor_speed_max=900.0,          # фактическая скорость, рад/с
+            voltage_max=12.6,               # В, полностью заряженная батарея 3S
+            current_max=25.0,               # А на двигатель, включая торможение
+            altitude_min=0.0,               # м
+            altitude_max=100.0,             # м
+            horizontal_speed_max=10.0,      # м/с
+            vertical_speed_max=4.0,         # м/с, подъём и снижение
+            tilt_max=np.deg2rad(35.0),      # фактические крен и тангаж
+            body_rate_max=np.deg2rad(200.0),
+        ),
     )
     # Команда привода в равновесии отличается от фактической скорости.
     # Пересчитываем компенсацию при каждой загрузке параметров.
-    state, command = hover_equilibrium(p)
+    y0 = p.ground_y if p.ground_y is not None else 0.0
+    state, command = hover_equilibrium(p, y0=max(y0, p.limits.altitude_min) if p.limits else y0)
     p.Kmg = float(command[0] / state[12])
     return p

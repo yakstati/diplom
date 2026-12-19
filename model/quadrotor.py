@@ -20,10 +20,10 @@ from typing import Callable, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.integrate import solve_ivp
 
-from .control import autopilot
-from .dynamics import body_rhs, rotor_forces
+from .constraints import solve_flight, validate_state
+from .control import autopilot, limit_command
+from .dynamics import body_rhs, rotor_forces, vertical_thrust
 from .params import Params
 
 FloatArray = NDArray[np.float64]
@@ -141,7 +141,7 @@ def plant_rhs(t: float, s: FloatArray, Omega_zad: ArrayLike, p: Params) -> Float
     omega = state[12:16]
     m_em = state[16:20]
     voltage = state[20:24]
-    omega_zad = _four_vector(Omega_zad, "Omega_zad")
+    omega_zad = limit_command(_four_vector(Omega_zad, "Omega_zad"), p)
 
     # Момент сопротивления вращению роторов и результирующий момент на валу.
     m_aero = p.kvz * omega
@@ -156,10 +156,16 @@ def plant_rhs(t: float, s: FloatArray, Omega_zad: ArrayLike, p: Params) -> Float
 
     # Электрическая динамика двигателя постоянного тока.
     t_armature = p.La / p.Ra
-    dm_em = (p.cm / p.Ra * (voltage - p.ce * omega) - m_em) / t_armature
-
-    # Динамика привода стабилизации скорости ротора.
-    dvoltage = (p.kk * (p.ku * (omega_zad - p.kd * omega) - p.ktg * omega) - voltage) / p.Tk
+    torque_target = p.cm / p.Ra * (voltage - p.ce * omega)
+    voltage_target = p.kk * (p.ku * (omega_zad - p.kd * omega) - p.ktg * omega)
+    if p.limits is not None:
+        # Упрощённая защита по току. Насыщаем входы апериодических звеньев,
+        # сохраняя инерцию привода и возможность тормозного момента.
+        torque_max = p.cm * p.limits.current_max
+        torque_target = np.clip(torque_target, -torque_max, torque_max)
+        voltage_target = np.clip(voltage_target, 0.0, p.limits.voltage_max)
+    dm_em = (torque_target - m_em) / t_armature
+    dvoltage = (voltage_target - voltage) / p.Tk
 
     return np.concatenate((dq, domega, dm_em, dvoltage))
 
@@ -198,7 +204,9 @@ def hover_equilibrium(p: Params, x0: float = 0.0, y0: float = 0.0, z0: float = 0
     q = np.zeros(12, dtype=float)
     q[0], q[1], q[2], q[6] = x0, y0, z0, psi0
     state = np.concatenate((q, omega, m_em, voltage))
-    return state, omega_zad
+    if p.limits is not None and np.any(omega_zad > p.limits.command_max):
+        raise ValueError("Зависание невозможно: требуемая команда превышает command_max")
+    return validate_state(state, p), omega_zad
 
 
 def hover_state(p: Params, y0: float = 0.0, *, x0: float = 0.0, z0: float = 0.0, psi0: float = 0.0) -> FloatArray:
@@ -209,7 +217,10 @@ def hover_state(p: Params, y0: float = 0.0, *, x0: float = 0.0, z0: float = 0.0,
 
 def closed_loop_rhs(t: float, s: FloatArray, ref_fun: Callable[[float], ArrayLike], p: Params, heading_compensation: bool = False) -> FloatArray:
     """Правая часть замкнутой системы с автопилотом из control.py."""
-    omega_zad = autopilot(s[:12], np.asarray(ref_fun(t), dtype=float), p, heading_compensation)
+    ref = np.asarray(ref_fun(t), dtype=float)
+    supported = (p.ground_y is not None and s[1] <= p.ground_y
+                 and s[4] == 0 and vertical_thrust(s, p) <= p.m * p.g)
+    omega_zad = autopilot(s[:12], ref, p, heading_compensation, supported=supported)
     return plant_rhs(t, s, omega_zad, p)
 
 
@@ -219,19 +230,16 @@ def simulate(p: Params, ref_fun: Callable[[float], ArrayLike], s0: ArrayLike, t_
         raise ValueError("t_end должен быть положительным конечным числом")
     if not np.isfinite(dt) or dt <= 0.0:
         raise ValueError("dt должен быть положительным конечным числом")
-    initial_state = np.asarray(s0, dtype=float)
-    if initial_state.shape != (24,):
-        raise ValueError("s0 должен иметь форму (24,)")
-
     t_eval = np.arange(0.0, t_end, dt)
     t_eval = np.append(t_eval, t_end)
-    method = kwargs.pop("method", "RK45")
+    method = kwargs.pop("method", "Radau")
     rtol = kwargs.pop("rtol", 1e-6)
     atol = kwargs.pop("atol", 1e-8)
-    return solve_ivp(
+    return solve_flight(
         closed_loop_rhs,
         (0.0, t_end),
-        initial_state,
+        s0,
+        p,
         t_eval=t_eval,
         method=method,
         args=(ref_fun, p, kwargs.pop("heading_compensation", False)),
@@ -245,8 +253,8 @@ class QuadrotorModel:
     """Единый объект полной нелинейной модели квадрокоптера.
 
     В конструктор передаются физические параметры и, при необходимости,
-    начальное 24-мерное состояние. Если начальное состояние не задано,
-    используется нулевой вектор; для зависания вызовите set_hover_state().
+    начальное 24-мерное состояние. По умолчанию аппарат покоится на площадке
+    с выключенными двигателями. Для зависания вызовите set_hover_state().
 
     Основной метод:
         result = model.simulate(T, U)
@@ -277,9 +285,10 @@ class QuadrotorModel:
         self.params = params
         self._validate_parameters()
         if initial_state is None:
-            self._state = np.zeros(self.STATE_DIM, dtype=float)
-        else:
-            self._state = self._validate_state(initial_state)
+            initial_state = np.zeros(self.STATE_DIM, dtype=float)
+            if params.ground_y is not None:
+                initial_state[1] = params.ground_y
+        self._state = validate_state(initial_state, params)
         self.last_result = None
 
     def _validate_parameters(self) -> None:
@@ -302,15 +311,6 @@ class QuadrotorModel:
             if not np.isfinite(float(getattr(p, name))):
                 raise ValueError(f"Параметр {name} должен быть конечным")
 
-    @staticmethod
-    def _validate_state(state: ArrayLike) -> FloatArray:
-        vector = np.asarray(state, dtype=float)
-        if vector.shape != (24,):
-            raise ValueError(f"Состояние должно иметь форму (24,), получено {vector.shape}")
-        if not np.all(np.isfinite(vector)):
-            raise ValueError("Состояние должно содержать только конечные значения")
-        return vector.copy()
-
     @property
     def state(self) -> FloatArray:
         """Текущее состояние модели; возвращается копия массива."""
@@ -318,7 +318,7 @@ class QuadrotorModel:
 
     def set_state(self, state: ArrayLike) -> None:
         """Устанавливает текущее 24-мерное состояние модели."""
-        self._state = self._validate_state(state)
+        self._state = validate_state(state, self.params)
         self.last_result = None
 
     def set_hover_state(self, x0: float = 0.0, y0: float = 0.0, z0: float = 0.0, psi0: float = 0.0) -> FloatArray:
@@ -372,6 +372,10 @@ class QuadrotorModel:
         OdeResult
             result.t — время; result.y — массив состояния формы (24, N).
             При result.success == True конечное состояние сохраняется в self.state.
+            При остановке на границе result.status == 1, result.limit_violation
+            содержит имя ограничения, последняя точка соответствует событию.
+            result.takeoff_times и result.touchdown_times — времена отрыва и
+            касания, result.touchdown_states — состояния перед ударами (N, 24).
         """
         if not np.isfinite(T) or T <= 0.0:
             raise ValueError("T должен быть положительным конечным числом")
@@ -382,7 +386,7 @@ class QuadrotorModel:
         if np.isnan(max_step) or max_step <= 0.0:
             raise ValueError("max_step должен быть положительным (допускается np.inf)")
 
-        state0 = self._state.copy() if initial_state is None else self._validate_state(initial_state)
+        state0 = self._state if initial_state is None else initial_state
         control = _make_control_function(U, float(T))
 
         if dt is None:
@@ -394,10 +398,11 @@ class QuadrotorModel:
         def full_rhs(t: float, state: FloatArray) -> FloatArray:
             return self.rhs(t, state, control(t))
 
-        result = solve_ivp(
+        result = solve_flight(
             full_rhs,
             (0.0, float(T)),
             state0,
+            self.params,
             t_eval=t_eval,
             method=method,
             rtol=rtol,

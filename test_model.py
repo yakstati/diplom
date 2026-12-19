@@ -8,36 +8,48 @@ from matplotlib.ticker import MultipleLocator
 from scipy.interpolate import CubicHermiteSpline
 
 from model.config import make_params
-from model.dynamics import body_rhs, rotor_forces
+from model.dynamics import body_rhs, ground_reaction, rotor_forces, vertical_thrust
 from model.quadrotor import closed_loop_rhs, hover_state, simulate
 
 
 PLOT_DIR = Path(__file__).resolve().parent / "model" / "test_plots"
-# Начало и конец удержания точки [с], X, высота Y, Z [м], курс [°].
+# Начало и конец удержания [с], X, высота над землёй, Z [м], курс [°].
 WAYPOINTS = np.array([
-    [0,  1, 0, 1, 0,   0],
-    [3,  7, 0, 3, 0,   0],
-    [10, 15, 4, 3, 2,  30],
-    [18, 23, 1, 3, 4, -15],
-    [26, 32, 0, 1, 0,   0],
+    [0,  1, 0, 0, 0,   0],
+    [4,  8, 0, 3, 0,   0],
+    [11, 16, 4, 3, 2,  30],
+    [19, 24, 1, 3, 4, -15],
+    [27, 32, 0, 1, 0,   0],
+    [35, 39, 0, 0, 0,   0],
 ], dtype=float)
 
 
-def run_flight(p, dt=0.01, rtol=1e-7):
+def simulate_flight(p, dt=0.01, rtol=1e-7):
     """Между точками задание плавно меняется, в самих точках скорость задания нулевая."""
+    if p.ground_y is None:
+        raise ValueError("Для взлёта и посадки задайте ground_y в конфигурации")
     times = WAYPOINTS[:, :2].ravel()
     targets = np.repeat(WAYPOINTS[:, 2:], 2, axis=0)
+    targets[:, 1] += p.ground_y
     targets[:, 3] = np.deg2rad(targets[:, 3])
     reference = CubicHermiteSpline(times, targets, np.zeros_like(targets))
     x, y, z, psi = targets[0]
-    initial = hover_state(p, x0=x, y0=y, z0=z, psi0=psi)
+    initial = np.zeros(24)
+    initial[[0, 1, 2, 6]] = x, y, z, psi
     result = simulate(
         p, reference, initial, times[-1], dt=dt, heading_compensation=True,
-        method="Radau", max_step=0.05, rtol=rtol, atol=rtol * 0.01,
+        method="Radau", max_step=0.05, rtol=rtol, atol=rtol * 0.01, dense_output=True,
     )
-    if not result.success or not np.isfinite(result.y).all():
-        raise RuntimeError(f"Ошибка интегрирования: {result.message}")
-    return result.t, result.y, reference(result.t).T
+    if result.limit_violation or not result.success or not np.isfinite(result.y).all():
+        raise RuntimeError(f"Полёт прерван: {result.message}")
+    if not result.takeoff_times.size or not result.touchdown_times.size:
+        raise RuntimeError("Маршрут завершён без отрыва или касания. Проверьте настройки полёта.")
+    return result, reference(result.t).T
+
+
+def run_flight(p, dt=0.01, rtol=1e-7):
+    result, ref = simulate_flight(p, dt, rtol)
+    return result.t, result.y, ref
 
 
 def test_hover():
@@ -50,7 +62,15 @@ def test_hover():
 
 def test_flight():
     """Проверить достижение точек к концу каждой остановки."""
-    t, s, ref = run_flight(make_params())
+    p = make_params()
+    result, ref = simulate_flight(p)
+    t, s = result.t, result.y
+    assert len(result.takeoff_times) == len(result.touchdown_times) == 1
+    assert np.min(s[1]) >= p.ground_y
+    assert -0.3 < result.touchdown_states[0, 4] < 0
+    np.testing.assert_allclose(s[12:, 0], 0, atol=1e-9)
+    np.testing.assert_allclose(s[12:, -1], 0, atol=1e-7)
+    np.testing.assert_allclose(s[[1, 4], -1], [p.ground_y, 0], atol=1e-9)
     ends = np.searchsorted(t, WAYPOINTS[:, 1])
     assert np.all(np.linalg.norm(s[:3, ends] - ref[:3, ends], axis=0) < 0.05)
     assert np.all(np.abs(s[6, ends] - ref[3, ends]) < np.deg2rad(1))
@@ -92,6 +112,7 @@ def save(fig, filename):
 def plot_flight(t, s, ref, p):
     PLOT_DIR.mkdir(parents=True, exist_ok=True)
     fig, axes = time_panels(t, "Координаты центра масс", ["X, м", "Y · высота, м", "Z, м"])
+    axes[1].axhline(p.ground_y, color=GREEN, lw=1.2, label="Земля")
     for i, ax in enumerate(axes):
         ax.plot(t, s[i], color=BLUE, lw=2.3, label="Модель")
         ax.plot(t, ref[i], **REFERENCE)
@@ -126,6 +147,7 @@ def plot_flight(t, s, ref, p):
             ax.plot(t, values[i], color=color, lw=1.7, label=f"№ {i + 1}")
     thrust = np.sum(np.asarray(p.KF).reshape(-1, 1) * s[12:16]**2, axis=0)
     axes[2].plot(t, thrust, color=BLUE, lw=2, label="Тяга")
+    axes[2].plot(t, ground_reaction(s, p), color=GREEN, lw=1.8, label="Реакция опоры")
     axes[2].axhline(p.m * p.g, color=INK, ls="--", lw=1.4, label="Вес mg")
     save(fig, "04_rotors.png")
 
@@ -159,10 +181,54 @@ def plot_flight(t, s, ref, p):
     save(fig, "05_tracking.png")
 
 
+def plot_contact(result, p):
+    """Детали контакта на сетке 0,5 мс из кусочного решения интегратора."""
+    fig = Figure(figsize=(13, 10), layout="constrained")
+    axes = fig.subplots(4, 2, sharex="col")
+    fig.suptitle("Взлёт и посадка  ·  ноль времени соответствует событию",
+                 fontsize=16, color=INK, weight="bold")
+    events = [("Отрыв", result.takeoff_times[0], -120, 280),
+              ("Касание", result.touchdown_times[-1], -400, 250)]
+    for col, (title, instant, left, right) in enumerate(events):
+        ax = axes[:, col]
+        ms = np.arange(left, right + 0.5, 0.5)
+        mask = (instant + ms / 1000 >= 0) & (instant + ms / 1000 <= result.t[-1])
+        ms = ms[mask]
+        s = result.sol(instant + ms / 1000)
+        ax[0].set_title(f"{title} при t = {instant:.3f} с", color=INK, weight="bold")
+        ax[0].plot(ms, (s[1] - p.ground_y) * 1000, color=BLUE, lw=2)
+        ax[1].plot(ms, s[4], color=BLUE, lw=2)
+        ax[2].plot(ms, vertical_thrust(s, p), color=BLUE, lw=2, label="Тяга по Y")
+        ax[2].plot(ms, ground_reaction(s, p), color=GREEN, lw=2, label="Опора")
+        ax[2].axhline(p.m * p.g, ls="--", color=INK, lw=1.2, label="Вес")
+        ax[3].plot(ms, s[16] / p.cm, color=PURPLE, lw=2)
+        if col == 1:
+            vy = result.touchdown_states[-1, 4]
+            ax[1].scatter(0, vy, color=ORANGE, zorder=4)
+            ax[1].annotate(f"{vy:.3f} м/с", (0, vy), xytext=(12, 8),
+                           textcoords="offset points", color=ORANGE, weight="bold")
+        for panel, label in zip(ax, ("Высота, мм", "Vy, м/с", "Сила, Н", "Ток № 1, А")):
+            panel.set_ylabel(label, color=INK)
+            panel.axvline(0, color=ORANGE, ls=":", lw=1.6)
+            panel.set_xlim(ms[0], ms[-1])
+            panel.grid(color="#D7E0E7", lw=0.6)
+            panel.spines[:].set_visible(False)
+            panel.tick_params(colors=INK, length=0, pad=5)
+        ax[2].set_ylim(-1, p.m * p.g * 1.42)
+        ax[-1].set_xlabel("Время относительно события, мс")
+    save(fig, "06_ground_contact.png")
+
+
 def main():
     p = make_params()
-    t, s, ref = run_flight(p)
+    result, ref = simulate_flight(p)
+    t, s = result.t, result.y
     plot_flight(t, s, ref, p)
+    plot_contact(result, p)
+    print(f"Отрыв: {result.takeoff_times[0]:.4f} с")
+    print(f"Касание: {result.touchdown_times[-1]:.4f} с, "
+          f"Vy перед касанием: {result.touchdown_states[-1, 4]:.4f} м/с")
+    print(f"Реакция опоры после посадки: {float(ground_reaction(s[:, -1], p)):.4f} Н")
     error = np.linalg.norm(s[:3] - ref[:3], axis=0)
     print(f"Максимальная скорость: {np.linalg.norm(s[3:6], axis=0).max():.3f} м/с")
     print(f"Максимальная ошибка положения: {error.max():.3f} м на {t[error.argmax()]:.2f} с")
